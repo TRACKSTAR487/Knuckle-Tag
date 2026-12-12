@@ -1365,7 +1365,9 @@ const fmtPin = c => c.slice(0, 5) + '-' + c.slice(5);
 function newPin() { const a = new Uint32Array(10); crypto.getRandomValues(a); let c = ''; for (const v of a) c += PIN_AL[v % 32]; return c; }
 const useCap = n => { try { return Promise.resolve(window.claude && window.claude.use ? window.claude.use(n) : null).catch(() => null); } catch (e) { return Promise.resolve(null); } };
 let dbNS = null, isAdmin = false, pinUnsub = null, pinListDocs = [];
-useCap('db').then(d => { dbNS = d; revalidateBadges(); syncBadgeUI(); });
+let dbTry = 0;
+function loadDb() { dbTry++; return useCap('db').then(d => { if (d) { dbNS = d; revalidateBadges(); syncBadgeUI(); } return dbNS; }); }
+let dbP = loadDb();
 useCap('user').then(async u => { try { isAdmin = !!(u && await u.canEdit()); } catch (e) { isAdmin = false; } syncBadgeUI(); });
 async function revalidateBadges() {
   if (!dbNS) return;
@@ -1387,8 +1389,10 @@ async function redeemPin() {
   if (now < pinLock) { pinSay(msg, 'Too many wrong tries. Wait a few seconds.', 'bad'); return; }
   const c = normPin($('#pinIn').value);
   if (!c) { pinSay(msg, 'A PIN has 10 letters and numbers, like K7QM3-XRD4P.', 'bad'); return; }
-  if (!dbNS) { pinSay(msg, 'PIN checks need sign-in and the online service, which is not available in this view.', 'bad'); return; }
-  pinBusy = true; $('#pinBtn').disabled = true; pinSay(msg, 'Checking...');
+  pinBusy = true; $('#pinBtn').disabled = true; pinSay(msg, 'Connecting...');
+  try { if (!dbNS) await Promise.race([dbP, new Promise(r => setTimeout(r, 8000))]); if (!dbNS) await Promise.race([loadDb(), new Promise(r => setTimeout(r, 8000))]); } catch (e) {}
+  if (!dbNS) { pinSay(msg, 'Could not connect to the PIN service. Make sure you are signed in to claude.ai and open the game from its artifact page, then try again.', 'bad'); pinBusy = false; $('#pinBtn').disabled = false; return; }
+  pinSay(msg, 'Checking...');
   try {
     const h = hashPin(c), snap = await dbNS.doc('pins/' + h).get();
     const d = snap.exists ? snap.data() : null, bi = d && Number.isInteger(d.badge) ? d.badge : 0;
