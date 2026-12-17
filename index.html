@@ -227,6 +227,7 @@ details kbd{background:var(--panel-2);border:1px solid var(--line);border-radius
               <li>Slap a wall to climb it. <kbd>Space</kbd> jumps. <kbd>W A S D</kbd> lets you creep.</li>
               <li><kbd>Tab</kbd> shows players, <kbd>R</kbd> respawns you, <kbd>Esc</kbd> opens the menu.</li>
               <li>If you are IT, touch runners to tag them. Survive to earn coins.</li>
+              <li>Find the mirror on the left wall of the north street to see yourself and your cosmetics.</li>
               <li>All four areas are joined into one big world. Use the gates to reach the central plaza and the other areas.</li>
             </ul>
           </details>
@@ -290,6 +291,7 @@ details kbd{background:var(--panel-2);border:1px solid var(--line);border-radius
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
 <script>
 (() => {
 'use strict';
@@ -847,6 +849,7 @@ function buildWorld() {
     }
   }
   [[-8.5, -8.5, 0], [8.5, -8.5, 1], [-8.5, 8.5, 2], [8.5, 8.5, 3]].forEach(([x, z, k]) => { b.box(x, 0, z, 1.4, 6, 1.4, 'concrete'); b.deco(x, 6, z, 1.7, 0.25, 1.7, GATE_COL[k], 1); b.crystal(x, 6.2, z, GATE_COL[k], 0.9); });
+  buildMirror(b, -9.94, -27);
   for (const t of [-14, 14]) for (const sg of [-1, 1]) {
     b.box(sg * 7.4, 0, t, 0.7, 0.5, 2.4, 'plank'); b.deco(sg * 7.75 , 0.5, t, 0.12, 0.6, 2.4, 'plank');
     b.box(t, 0, sg * 7.4, 2.4, 0.5, 0.7, 'plank'); b.deco(t, 0.5, sg * 7.75, 2.4, 0.6, 0.12, 'plank');
@@ -876,6 +879,42 @@ function updateEnv(px, pz) {
   scene.fog.near = fn; scene.fog.far = ff; scene.background.copy(fc); sun.intensity = si * 1.7;
   sun.target.position.set(px, 0, pz); sun.position.set(px + sx * 1.4, sy * 1.4, pz + sz * 1.4);
   skyMeshes[1].material.opacity = so[1]; skyMeshes[2].material.opacity = so[2];
+}
+
+/* ================= mirror ================= */
+let mirror = null, selfAv = null, selfKey = '';
+const MIRROR_SHADER = {
+  uniforms:{color:{value:null}, tDiffuse:{value:null}, textureMatrix:{value:null}},
+  vertexShader:'uniform mat4 textureMatrix; varying vec4 vUv; void main(){ vUv = textureMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader:'uniform sampler2D tDiffuse; varying vec4 vUv; void main(){ vec4 base = texture2DProj(tDiffuse, vUv); gl_FragColor = vec4(base.rgb * vec3(0.93, 0.97, 1.0), 1.0);\n#include <encodings_fragment>\n}'
+};
+function buildMirror(b, mx, mz) {
+  if (!T.Reflector) return;
+  const W = 6, H = 5.3, ty = 2.7;
+  mirror = new T.Reflector(new T.PlaneGeometry(W, H), {textureWidth:isTouch ? 512 : 1024, textureHeight:isTouch ? 342 : 683, color:new T.Color().setRGB(0.5, 0.5, 0.5), clipBias:0.003, shader:MIRROR_SHADER});
+  mirror.position.set(mx, ty, mz); mirror.rotation.y = Math.PI / 2; mapGroup.add(mirror);
+  const orig = mirror.onBeforeRender;
+  mirror.onBeforeRender = function (r, sc, cam) {
+    if (selfAv) selfAv.visible = true; for (const h of hands) h.visible = false;
+    try { orig.call(this, r, sc, cam); } finally { if (selfAv) selfAv.visible = false; for (const h of hands) h.visible = true; }
+  };
+  const fx = mx + 0.05;
+  b.deco(fx, ty + H / 2 + 0.15, mz, 0.25, 0.3, W + 0.6, '#ffd23f', 0.8); b.deco(fx, ty - H / 2 - 0.15, mz, 0.25, 0.3, W + 0.6, '#ffd23f', 0.8);
+  b.deco(fx, ty, mz - W / 2 - 0.15, 0.25, H, 0.3, '#ffd23f', 0.8); b.deco(fx, ty, mz + W / 2 + 0.15, 0.25, H, 0.3, '#ffd23f', 0.8);
+  b.deco(fx - 0.15, 0.2, mz, 0.5, 0.4, W + 1.4, 'concrete');
+  const sm = new T.MeshBasicMaterial({map:signTex('MIRROR', '#ffd23f'), toneMapped:false}), sgm = new T.Mesh(new T.PlaneGeometry(W, W * 0.2), sm);
+  sgm.position.set(mx + 0.02, ty + H / 2 + 0.9, mz); sgm.rotation.y = Math.PI / 2; mapGroup.add(sgm);
+}
+function updateSelfAvatar() {
+  if (!mirror) return;
+  const cos = myCos(), key = cos.join(',');
+  if (!selfAv || key !== selfKey) { if (selfAv) scene.remove(selfAv); selfKey = key; selfAv = buildAvatar(cos); selfAv.visible = false; scene.add(selfAv); }
+  selfAv.position.set(P.pos.x, P.pos.y - R, P.pos.z); selfAv.rotation.y = P.yaw;
+  const U = selfAv.userData, sp = Math.hypot(P.vel.x, P.vel.z), air = !P.grounded && P.pos.y > 1.1;
+  const a = air ? -2.2 : Math.sin(time * (2 + sp * 1.6)) * 0.9 * Math.min(sp / 5, 1) + Math.sin(time * 1.7) * 0.05;
+  U.arms[0].rotation.x = a; U.arms[1].rotation.x = air ? a : -a;
+  setItLook(selfAv, P.it > 0 ? 1 : 0); U.flame.visible = P.it > 0;
+  for (const s2 of U.spin) s2.rotation.y = time * 22; for (const b2 of U.bob) b2.position.y = 0.42 + Math.sin(time * 3) * 0.015; for (const f of U.flap) f.w.rotation.y = f.s * (0.6 + Math.sin(time * 5) * 0.2);
 }
 
 /* ================= drifting particles ================= */
@@ -965,6 +1004,7 @@ const miniBase = document.createElement('canvas'); miniBase.width = miniBase.hei
   });
   x.fillStyle = '#3a4a52'; x.fillRect(m(-4), m(-72), 8 * MK, 144 * MK); x.fillRect(m(-72), m(-4), 144 * MK, 8 * MK);
   x.fillStyle = '#6b7c84'; x.fillRect(m(-7), m(-7), 14 * MK, 14 * MK);
+  x.fillStyle = '#ffd23f'; x.fillRect(m(-11.5), m(-30), 3, 6 * MK); x.font = '700 12px sans-serif'; x.textAlign = 'left'; x.fillText('MIRROR', m(-9.5), m(-27) + 4);
   MAPS.forEach((Z, zi) => {
     const ox = ZC[zi][0], oz = ZC[zi][1], sxo = Math.sign(ox), szo = Math.sign(oz), gp = Z.gap || {c:[0], w:16};
     x.strokeStyle = GATE_COL[zi]; x.lineWidth = 5;
@@ -1749,7 +1789,7 @@ function frame(now) {
     updateEnv(zc[0], zc[1]);
     hands.forEach(h => h.visible = false);
   }
-  updateMotes(dt, camera.position); updateAmbient(dt);
+  updateMotes(dt, camera.position); updateAmbient(dt); updateSelfAvatar();
   for (const sk of skyMeshes) sk.position.copy(camera.position);
   skyMeshes[0].rotation.y = time * 0.0016; skyMeshes[1].rotation.y = time * 0.001;
   renderer.render(scene, camera);
